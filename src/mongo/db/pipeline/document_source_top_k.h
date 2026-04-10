@@ -8,11 +8,11 @@
 
 namespace mongo {
 
-DEFINE_LITE_PARSED_STAGE_DEFAULT_DERIVED(NumK);
+DEFINE_LITE_PARSED_STAGE_DEFAULT_DERIVED(TopK);
 
-class DocumentSourceNumK final : public DocumentSource {
+class DocumentSourceTopK final : public DocumentSource {
 public:
-    static constexpr StringData kStageName = "$numK"_sd;
+    static constexpr StringData kStageName = "$topK"_sd;
 
     static const Id& id;
 
@@ -64,7 +64,7 @@ public:
         return _scoreField;
     }
 
-    DocumentSourceNumK(const boost::intrusive_ptr<ExpressionContext>& expCtx,
+    DocumentSourceTopK(const boost::intrusive_ptr<ExpressionContext>& expCtx,
                        boost::intrusive_ptr<Expression> queryVectorExpr,
                        std::string path,
                        long long k,

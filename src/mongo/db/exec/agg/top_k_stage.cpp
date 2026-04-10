@@ -1,4 +1,4 @@
-#include "mongo/db/exec/agg/num_k_stage.h"
+#include "mongo/db/exec/agg/top_k_stage.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,39 +9,39 @@
 #include "mongo/db/exec/agg/document_source_to_stage_registry.h"
 #include "mongo/db/exec/document_value/document.h"
 #include "mongo/db/exec/document_value/value.h"
-#include "mongo/db/pipeline/document_source_num_k.h"
+#include "mongo/db/pipeline/document_source_top_k.h"
 #include "mongo/util/assert_util.h"
 #include "mongo/util/str.h"
 
 namespace mongo {
 
-boost::intrusive_ptr<exec::agg::Stage> documentSourceNumKToStageFn(
+boost::intrusive_ptr<exec::agg::Stage> documentSourceTopKToStageFn(
     const boost::intrusive_ptr<DocumentSource>& ds) {
-    auto numKDS = boost::dynamic_pointer_cast<DocumentSourceNumK>(ds);
-    tassert(9800100, "expected DocumentSourceNumK", numKDS);
+    auto topKDS = boost::dynamic_pointer_cast<DocumentSourceTopK>(ds);
+    tassert(9800100, "expected DocumentSourceTopK", topKDS);
 
-    exec::agg::NumKStage::Metric metric;
-    const auto& metricStr = numKDS->getMetric();
+    exec::agg::TopKStage::Metric metric;
+    const auto& metricStr = topKDS->getMetric();
     if (metricStr == "cosine") {
-        metric = exec::agg::NumKStage::Metric::kCosine;
+        metric = exec::agg::TopKStage::Metric::kCosine;
     } else if (metricStr == "dotProduct") {
-        metric = exec::agg::NumKStage::Metric::kDotProduct;
+        metric = exec::agg::TopKStage::Metric::kDotProduct;
     } else {
-        metric = exec::agg::NumKStage::Metric::kEuclidean;
+        metric = exec::agg::TopKStage::Metric::kEuclidean;
     }
 
-    return make_intrusive<exec::agg::NumKStage>(numKDS->kStageName,
-                                                numKDS->getExpCtx(),
-                                                numKDS->getQueryVectorExpr(),
-                                                numKDS->getPath(),
-                                                numKDS->getK(),
+    return make_intrusive<exec::agg::TopKStage>(topKDS->kStageName,
+                                                topKDS->getExpCtx(),
+                                                topKDS->getQueryVectorExpr(),
+                                                topKDS->getPath(),
+                                                topKDS->getK(),
                                                 metric,
-                                                numKDS->getScoreField());
+                                                topKDS->getScoreField());
 }
 
 namespace exec::agg {
 
-REGISTER_AGG_STAGE_MAPPING(numK, DocumentSourceNumK::id, documentSourceNumKToStageFn)
+REGISTER_AGG_STAGE_MAPPING(topK, DocumentSourceTopK::id, documentSourceTopKToStageFn)
 
 namespace {
 
@@ -53,13 +53,13 @@ constexpr size_t kTargetBatchBytes = 384 * 1024;
 constexpr size_t kMinBatchSize = 16;
 constexpr size_t kMaxBatchSize = 512;
 
-auto heapCmp = [](const NumKStage::ScoredDocument& a, const NumKStage::ScoredDocument& b) {
+auto heapCmp = [](const TopKStage::ScoredDocument& a, const TopKStage::ScoredDocument& b) {
     return a.score > b.score;
 };
 
 }  // namespace
 
-NumKStage::NumKStage(StringData stageName,
+TopKStage::TopKStage(StringData stageName,
                      const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
                      boost::intrusive_ptr<Expression> queryVectorExpr,
                      std::string path,
@@ -73,7 +73,7 @@ NumKStage::NumKStage(StringData stageName,
       _metric(metric),
       _scoreField(std::move(scoreField)) {}
 
-GetNextResult NumKStage::doGetNext() {
+GetNextResult TopKStage::doGetNext() {
     if (!_populated) {
         populate();
         _populated = true;
@@ -89,7 +89,7 @@ GetNextResult NumKStage::doGetNext() {
 
 // --- Main populate loop ---
 
-void NumKStage::populate() {
+void TopKStage::populate() {
     evaluateQueryVector();
 
     _vectorBytes = (_dtype == VectorDType::kBinary) ? ((_dimension + 7) / 8)
@@ -108,7 +108,7 @@ void NumKStage::populate() {
         Value vecVal = doc.getNestedField(FieldPath(_path));
 
         uassert(9800200,
-                str::stream() << "$numK: document missing vector field '" << _path << "'",
+                str::stream() << "$topK: document missing vector field '" << _path << "'",
                 !vecVal.missing());
 
         extractVector(vecVal, batchCount);
@@ -139,30 +139,30 @@ void NumKStage::populate() {
 
 // --- Query vector evaluation ---
 
-void NumKStage::evaluateQueryVector() {
+void TopKStage::evaluateQueryVector() {
     Value qv = _queryVectorExpr->evaluate({}, &pExpCtx->variables);
 
     if (qv.isArray()) {
         const auto& arr = qv.getArray();
-        uassert(9800201, "$numK: queryVector array must not be empty", !arr.empty());
+        uassert(9800201, "$topK: queryVector array must not be empty", !arr.empty());
         _dtype = VectorDType::kFloat32;
         _dimension = arr.size();
         _queryVecRaw.resize(_dimension * sizeof(float));
         float* out = reinterpret_cast<float*>(_queryVecRaw.data());
         for (size_t i = 0; i < arr.size(); ++i) {
             uassert(9800202,
-                    str::stream() << "$numK: queryVector element at index " << i
+                    str::stream() << "$topK: queryVector element at index " << i
                                   << " must be numeric",
                     arr[i].numeric());
             out[i] = static_cast<float>(arr[i].coerceToDouble());
         }
-    } else if (qv.getType() == BSONType::BinData) {
+    } else if (qv.getType() == BSONType::binData) {
         BSONBinData bd = qv.getBinData();
         uassert(9800203,
-                "$numK: queryVector BinData must have Vector subtype (9)",
+                "$topK: queryVector BinData must have Vector subtype (9)",
                 bd.type == BinDataType::Vector);
         uassert(9800213,
-                "$numK: queryVector BinData payload too short (need at least 2-byte header)",
+                "$topK: queryVector BinData payload too short (need at least 2-byte header)",
                 bd.length >= 2);
 
         const uint8_t* payload = static_cast<const uint8_t*>(bd.data);
@@ -180,42 +180,42 @@ void NumKStage::evaluateQueryVector() {
         } else if (dtypeByte == kDTypePackedBit) {
             _dtype = VectorDType::kBinary;
             uassert(9800214,
-                    "$numK: queryVector PACKED_BIT padding must be in [0, 7]",
+                    "$topK: queryVector PACKED_BIT padding must be in [0, 7]",
                     paddingByte <= 7);
             uassert(9800215,
-                    "$numK: queryVector PACKED_BIT padding exceeds data size",
+                    "$topK: queryVector PACKED_BIT padding exceeds data size",
                     dataBytes * 8 >= paddingByte);
             _dimension = dataBytes * 8 - paddingByte;
         } else {
             uasserted(9800204,
-                      str::stream() << "$numK: unsupported BinData vector dtype: 0x"
-                                    << std::hex << static_cast<int>(dtypeByte));
+                      str::stream() << "$topK: unsupported BinData vector dtype: "
+                                    << static_cast<int>(dtypeByte));
         }
 
-        uassert(9800216, "$numK: queryVector must not be zero-dimensional", _dimension > 0);
+        uassert(9800216, "$topK: queryVector must not be zero-dimensional", _dimension > 0);
 
         _queryVecRaw.assign(static_cast<const uint8_t*>(rawData),
                             static_cast<const uint8_t*>(rawData) + dataBytes);
     } else {
-        uasserted(9800205, "$numK: queryVector must be an array or BinData Vector");
+        uasserted(9800205, "$topK: queryVector must be an array or BinData Vector");
     }
 }
 
-NumKStage::VectorDType NumKStage::detectAndValidateDType(const Value& vecVal) const {
+TopKStage::VectorDType TopKStage::detectAndValidateDType(const Value& vecVal) const {
     if (vecVal.isArray()) {
         return VectorDType::kFloat32;
     }
     uassert(9800206,
-            str::stream() << "$numK: field '" << _path
+            str::stream() << "$topK: field '" << _path
                           << "' must be an array of numbers or a BinData Vector",
-            vecVal.getType() == BSONType::BinData);
+            vecVal.getType() == BSONType::binData);
 
     BSONBinData bd = vecVal.getBinData();
     uassert(9800207,
-            "$numK: expected BinData Vector subtype (9)",
+            "$topK: expected BinData Vector subtype (9)",
             bd.type == BinDataType::Vector);
     uassert(9800217,
-            "$numK: BinData Vector payload too short (need at least 2-byte header)",
+            "$topK: BinData Vector payload too short (need at least 2-byte header)",
             bd.length >= 2);
 
     const uint8_t* payload = static_cast<const uint8_t*>(bd.data);
@@ -229,11 +229,11 @@ NumKStage::VectorDType NumKStage::detectAndValidateDType(const Value& vecVal) co
         return VectorDType::kBinary;
 
     uasserted(9800208,
-              str::stream() << "$numK: unsupported BinData vector dtype in document: 0x"
-                            << std::hex << static_cast<int>(dtypeByte));
+              str::stream() << "$topK: unsupported BinData vector dtype in document: "
+                            << static_cast<int>(dtypeByte));
 }
 
-size_t NumKStage::vectorBytesPerElement() const {
+size_t TopKStage::vectorBytesPerElement() const {
     switch (_dtype) {
         case VectorDType::kFloat32:
             return sizeof(float);
@@ -247,11 +247,11 @@ size_t NumKStage::vectorBytesPerElement() const {
 
 // --- Vector extraction into batch buffer ---
 
-void NumKStage::extractVector(const Value& vecVal, size_t batchSlot) {
+void TopKStage::extractVector(const Value& vecVal, size_t batchSlot) {
     VectorDType docDType = detectAndValidateDType(vecVal);
 
     uassert(9800209,
-            str::stream() << "$numK: vector dtype mismatch: query is "
+            str::stream() << "$topK: vector dtype mismatch: query is "
                           << static_cast<int>(_dtype) << " but document field '" << _path
                           << "' has dtype " << static_cast<int>(docDType),
             docDType == _dtype);
@@ -259,13 +259,13 @@ void NumKStage::extractVector(const Value& vecVal, size_t batchSlot) {
     if (_dtype == VectorDType::kFloat32 && vecVal.isArray()) {
         const auto& arr = vecVal.getArray();
         uassert(9800210,
-                str::stream() << "$numK: vector dimension mismatch: expected " << _dimension
+                str::stream() << "$topK: vector dimension mismatch: expected " << _dimension
                               << " but got " << arr.size(),
                 arr.size() == _dimension);
         float* dest = reinterpret_cast<float*>(_batchBuffer.data() + batchSlot * _vectorBytes);
         for (size_t i = 0; i < arr.size(); ++i) {
             uassert(9800211,
-                    str::stream() << "$numK: vector field '" << _path
+                    str::stream() << "$topK: vector field '" << _path
                                   << "' contains non-numeric element at index " << i,
                     arr[i].numeric());
             dest[i] = static_cast<float>(arr[i].coerceToDouble());
@@ -276,7 +276,7 @@ void NumKStage::extractVector(const Value& vecVal, size_t batchSlot) {
     // BinData path
     BSONBinData bd = vecVal.getBinData();
     uassert(9800218,
-            "$numK: document BinData Vector payload too short (need at least 2-byte header)",
+            "$topK: document BinData Vector payload too short (need at least 2-byte header)",
             bd.length >= 2);
 
     const uint8_t* payload = static_cast<const uint8_t*>(bd.data);
@@ -291,23 +291,23 @@ void NumKStage::extractVector(const Value& vecVal, size_t batchSlot) {
     } else {
         uint8_t padding = payload[1];
         uassert(9800219,
-                "$numK: document PACKED_BIT padding must be in [0, 7]",
+                "$topK: document PACKED_BIT padding must be in [0, 7]",
                 padding <= 7);
         uassert(9800220,
-                "$numK: document PACKED_BIT padding exceeds data size",
+                "$topK: document PACKED_BIT padding exceeds data size",
                 dataBytes * 8 >= padding);
         docDim = dataBytes * 8 - padding;
     }
 
     uassert(9800212,
-            str::stream() << "$numK: vector dimension mismatch: expected " << _dimension
+            str::stream() << "$topK: vector dimension mismatch: expected " << _dimension
                           << " but got " << docDim,
             docDim == _dimension);
 
     // dataBytes must equal _vectorBytes when dimensions match and padding is valid.
     // Belt-and-suspenders check to prevent memcpy from overrunning the buffer slot.
     tassert(9800221,
-            str::stream() << "$numK: internal error: dataBytes (" << dataBytes
+            str::stream() << "$topK: internal error: dataBytes (" << dataBytes
                           << ") != _vectorBytes (" << _vectorBytes << ")",
             dataBytes == _vectorBytes);
 
@@ -316,7 +316,7 @@ void NumKStage::extractVector(const Value& vecVal, size_t batchSlot) {
 
 // --- Batch processing: pack, score, insert into heap ---
 
-void NumKStage::processBatch(size_t count) {
+void TopKStage::processBatch(size_t count) {
     switch (_dtype) {
         case VectorDType::kFloat32:
             packAndScoreFloat32(count);
@@ -334,7 +334,7 @@ void NumKStage::processBatch(size_t count) {
     }
 }
 
-void NumKStage::insertIntoHeap(double score, Document doc) {
+void TopKStage::insertIntoHeap(double score, Document doc) {
     if (static_cast<long long>(_heap.size()) < _k) {
         _heap.push_back({score, std::move(doc)});
         std::push_heap(_heap.begin(), _heap.end(), heapCmp);
@@ -347,7 +347,7 @@ void NumKStage::insertIntoHeap(double score, Document doc) {
 
 // --- Float32 batch processing ---
 
-void NumKStage::packAndScoreFloat32(size_t count) {
+void TopKStage::packAndScoreFloat32(size_t count) {
     const nk_f32_t* query = reinterpret_cast<const nk_f32_t*>(_queryVecRaw.data());
     const nk_f32_t* batch = reinterpret_cast<const nk_f32_t*>(_batchBuffer.data());
     nk_size_t depth = static_cast<nk_size_t>(_dimension);
@@ -388,7 +388,7 @@ void NumKStage::packAndScoreFloat32(size_t count) {
 
 // --- Int8 batch processing ---
 
-void NumKStage::packAndScoreInt8(size_t count) {
+void TopKStage::packAndScoreInt8(size_t count) {
     const nk_i8_t* query = reinterpret_cast<const nk_i8_t*>(_queryVecRaw.data());
     const nk_i8_t* batch = reinterpret_cast<const nk_i8_t*>(_batchBuffer.data());
     nk_size_t depth = static_cast<nk_size_t>(_dimension);
@@ -435,7 +435,7 @@ void NumKStage::packAndScoreInt8(size_t count) {
 
 // --- Binary (packed bit) batch processing ---
 
-void NumKStage::packAndScoreBinary(size_t count) {
+void TopKStage::packAndScoreBinary(size_t count) {
     const nk_u1x8_t* query = reinterpret_cast<const nk_u1x8_t*>(_queryVecRaw.data());
     const nk_u1x8_t* batch = reinterpret_cast<const nk_u1x8_t*>(_batchBuffer.data());
     nk_size_t depth = static_cast<nk_size_t>(_dimension);

@@ -9,12 +9,12 @@
 
 namespace mongo::exec::agg {
 
-class NumKStage final : public Stage {
+class TopKStage final : public Stage {
 public:
     enum class Metric { kCosine, kDotProduct, kEuclidean };
     enum class VectorDType { kFloat32, kInt8, kBinary };
 
-    NumKStage(StringData stageName,
+    TopKStage(StringData stageName,
               const boost::intrusive_ptr<ExpressionContext>& pExpCtx,
               boost::intrusive_ptr<Expression> queryVectorExpr,
               std::string path,

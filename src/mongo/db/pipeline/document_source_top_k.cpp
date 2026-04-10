@@ -1,18 +1,19 @@
-#include "mongo/db/pipeline/document_source_num_k.h"
+#include "mongo/db/pipeline/document_source_top_k.h"
 
 #include "mongo/db/pipeline/lite_parsed_document_source.h"
 #include "mongo/db/pipeline/stage_params_to_document_source_registry.h"
+#include "mongo/db/query/compiler/dependency_analysis/expression_dependencies.h"
 #include "mongo/util/str.h"
 
 namespace mongo {
 
 using boost::intrusive_ptr;
 
-ALLOCATE_DOCUMENT_SOURCE_ID(numK, DocumentSourceNumK::id)
+ALLOCATE_DOCUMENT_SOURCE_ID(topK, DocumentSourceTopK::id)
 
-REGISTER_LITE_PARSED_DOCUMENT_SOURCE(numK, NumKLiteParsed::parse, AllowedWithApiStrict::kAlways);
+REGISTER_LITE_PARSED_DOCUMENT_SOURCE(topK, TopKLiteParsed::parse, AllowedWithApiStrict::kAlways);
 
-REGISTER_DOCUMENT_SOURCE_WITH_STAGE_PARAMS_DEFAULT(numK, DocumentSourceNumK, NumKStageParams);
+REGISTER_DOCUMENT_SOURCE_WITH_STAGE_PARAMS_DEFAULT(topK, DocumentSourceTopK, TopKStageParams);
 
 namespace {
 const StringData kPathField = "path"_sd;
@@ -23,10 +24,14 @@ const StringData kScoreFieldField = "scoreField"_sd;
 const StringData kDefaultScoreField = "score"_sd;
 
 const StringSet kKnownFields = {
-    kPathField, kKField, kMetricField, kQueryVectorField, kScoreFieldField};
+    std::string(kPathField),
+    std::string(kKField),
+    std::string(kMetricField),
+    std::string(kQueryVectorField),
+    std::string(kScoreFieldField)};
 }  // namespace
 
-DocumentSourceNumK::DocumentSourceNumK(const intrusive_ptr<ExpressionContext>& expCtx,
+DocumentSourceTopK::DocumentSourceTopK(const intrusive_ptr<ExpressionContext>& expCtx,
                                        intrusive_ptr<Expression> queryVectorExpr,
                                        std::string path,
                                        long long k,
@@ -39,13 +44,13 @@ DocumentSourceNumK::DocumentSourceNumK(const intrusive_ptr<ExpressionContext>& e
       _metric(std::move(metric)),
       _scoreField(std::move(scoreField)) {}
 
-intrusive_ptr<DocumentSource> DocumentSourceNumK::createFromBson(
+intrusive_ptr<DocumentSource> DocumentSourceTopK::createFromBson(
     BSONElement elem, const intrusive_ptr<ExpressionContext>& expCtx) {
 
     uassert(9800000,
             str::stream() << kStageName << " spec must be an object, got "
                           << typeName(elem.type()),
-            elem.type() == BSONType::Object);
+            elem.type() == BSONType::object);
 
     auto spec = elem.embeddedObject();
 
@@ -55,7 +60,7 @@ intrusive_ptr<DocumentSource> DocumentSourceNumK::createFromBson(
     auto pathElem = spec[kPathField];
     uassert(9800001,
             str::stream() << kStageName << " requires 'path' as a string",
-            pathElem && pathElem.type() == BSONType::String);
+            pathElem && pathElem.type() == BSONType::string);
     std::string path = pathElem.str();
     uassert(9800002, str::stream() << kStageName << " 'path' must not be empty", !path.empty());
 
@@ -72,7 +77,7 @@ intrusive_ptr<DocumentSource> DocumentSourceNumK::createFromBson(
     auto metricElem = spec[kMetricField];
     uassert(9800005,
             str::stream() << kStageName << " requires 'metric' as a string",
-            metricElem && metricElem.type() == BSONType::String);
+            metricElem && metricElem.type() == BSONType::string);
     std::string metric = metricElem.str();
     uassert(9800006,
             str::stream() << kStageName
@@ -87,10 +92,10 @@ intrusive_ptr<DocumentSource> DocumentSourceNumK::createFromBson(
         Expression::parseOperand(expCtx.get(), qvElem, expCtx->variablesParseState);
 
     // scoreField (optional)
-    std::string scoreField = kDefaultScoreField.toString();
+    std::string scoreField(kDefaultScoreField);
     if (auto sf = spec[kScoreFieldField]) {
         uassert(
-            9800008, str::stream() << kStageName << " 'scoreField' must be a string", sf.type() == BSONType::String);
+            9800008, str::stream() << kStageName << " 'scoreField' must be a string", sf.type() == BSONType::string);
         scoreField = sf.str();
         uassert(9800009,
                 str::stream() << kStageName << " 'scoreField' must not be empty",
@@ -105,11 +110,11 @@ intrusive_ptr<DocumentSource> DocumentSourceNumK::createFromBson(
                 kKnownFields.contains(field.fieldNameStringData()));
     }
 
-    return make_intrusive<DocumentSourceNumK>(
+    return make_intrusive<DocumentSourceTopK>(
         expCtx, std::move(queryVectorExpr), std::move(path), k, std::move(metric), std::move(scoreField));
 }
 
-Value DocumentSourceNumK::serialize(const SerializationOptions& opts) const {
+Value DocumentSourceTopK::serialize(const SerializationOptions& opts) const {
     MutableDocument spec;
     spec[kPathField] = opts.serializeLiteral(_path);
     spec[kKField] = opts.serializeLiteral(_k);
@@ -121,17 +126,17 @@ Value DocumentSourceNumK::serialize(const SerializationOptions& opts) const {
     return Value(DOC(kStageName << spec.freeze()));
 }
 
-DepsTracker::State DocumentSourceNumK::getDependencies(DepsTracker* deps) const {
+DepsTracker::State DocumentSourceTopK::getDependencies(DepsTracker* deps) const {
     deps->fields.insert(_path);
-    _queryVectorExpr->addDependencies(deps);
+    expression::addDependencies(_queryVectorExpr.get(), deps);
     return DepsTracker::State::SEE_NEXT;
 }
 
-void DocumentSourceNumK::addVariableRefs(std::set<Variables::Id>* refs) const {
+void DocumentSourceTopK::addVariableRefs(std::set<Variables::Id>* refs) const {
     expression::addVariableRefs(_queryVectorExpr.get(), refs);
 }
 
-DocumentSource::GetModPathsReturn DocumentSourceNumK::getModifiedPaths() const {
+DocumentSource::GetModPathsReturn DocumentSourceTopK::getModifiedPaths() const {
     return {GetModPathsReturn::Type::kFiniteSet, OrderedPathSet{_scoreField}, {}};
 }
 
